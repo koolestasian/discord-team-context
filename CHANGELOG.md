@@ -12,6 +12,12 @@ release.
 
 ### Added
 
+- Opt-in `[llm] include_bot_authors = ["<id>", ...]`: Discord ids of bot or webhook
+  authors (PluralKit-style proxies, chat bridges) whose messages `/ask` and
+  `/catchup summarize:true` read like people's, including entries whose title was copied
+  from them. Off by default; every other bot stays excluded. At most 50 unique ids,
+  validated at start; `run` logs and `doctor` prints the count. See ADR 0015 and
+  `docs/guides/llm.md`.
 - Optional `/ask question` and `/catchup summarize:true` in `teamctx run`, enabled by
   `[llm]`, with scoped retrieval, validated citations, escaped ephemeral replies and
   fixed errors. `POST /api/v1/ask` uses the same pipeline behind bearer authentication.

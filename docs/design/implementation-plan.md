@@ -363,7 +363,8 @@ CREATE TABLE user_state (                   -- e.g. last /catchup per member
 - **Retention.** Optional `retention.max_age_days` purges old messages nightly. Record
   entries are kept; their copied titles follow the same rule as deletion.
 - **Never stored:** attachment contents, embeds' remote content, DMs, voice. Bots'
-  messages are stored, flagged `is_bot`, and excluded from `/ask` context by default.
+  messages are stored, flagged `is_bot`, and excluded from `/ask` context unless the
+  author is listed in `llm.include_bot_authors` (ADR 0015).
 
 ---
 
@@ -716,6 +717,7 @@ model = "<set me>"
 api_key_env = "TEAMCTX_LLM_KEY"
 max_questions_per_member_per_hour = 10
 max_tokens_per_day = 200000
+include_bot_authors = []       # ids of bots or webhooks whose messages /ask may read (ADR 0015)
 ```
 
 Config is loaded with precedence CLI flags > env > file > defaults, validated at
@@ -741,7 +743,7 @@ The full threat model goes in `docs/design/threat-model.md` in M8. Summary:
 | Writing to Discord | Invite permissions exclude all writes; code has no message-create calls outside interaction responses (CI grep test) |
 | Exposure to the internet | Localhost bind by default; documented Tailscale / tunnel / reverse-proxy setups; `doctor` warning |
 | Web attacks | CSP, SameSite=Strict cookies, no inline JS, all API input validated, parameterised SQL only |
-| Data to LLM providers | Off by default; README and `init` state exactly what is sent; bot messages and excluded channels never sent |
+| Data to LLM providers | Off by default; README and `init` state exactly what is sent; bot messages (unless the author is listed in `llm.include_bot_authors`, ADR 0015) and excluded channels never sent |
 | Platform rules | No training on message content (Discord Developer Policy); self-hosted per team (Slack terms, for v0.2) |
 | Deletion | Delete events honoured within the minute; recheck window catches misses; copied titles purged |
 | Supply chain | Few dependencies; `cargo-deny` (licences, bans, sources, RustSec advisories on every change and daily); lockfile committed; Actions pinned by SHA; releases with attestations |

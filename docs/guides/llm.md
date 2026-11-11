@@ -57,8 +57,8 @@ checked 2026-11-10. They are setup examples, not evidence of a successful local 
 ## What the model receives
 
 One request contains fixed system rules, your question, and a bounded bundle of record
-entries and messages with author, channel and date. Bot messages and excluded channels
-are left out. Discord retrieval is limited to channels the asking person can read;
+entries and messages with author, channel and date. Bot messages (unless you list the
+author, see "Bots and bridges") and excluded channels are left out. Discord retrieval is limited to channels the asking person can read;
 public replies use only channels everyone can read. Existing private-thread membership
 and permission-cache limitations in the Discord guide also apply here.
 
@@ -78,6 +78,34 @@ estimated prompt plus output allowance atomically; failed calls count toward the
 question limit. A cancelled call keeps its reservation charge. At most 16 model calls
 run at once across both transports; calls time out after 60 seconds. Errors are fixed
 text and never include provider bodies, credentials or the question.
+
+## Bots and bridges
+
+By default `/ask` and `/catchup summarize:true` never read messages written by bot
+accounts or webhooks, and neither do record entries whose title was copied from one.
+That protects you from automated posts (CI notices, digests) that can carry injected
+text. It also hides messages that people send through a proxy or bridge, such as
+PluralKit or Tupperbox, or a Matrix, Slack or IRC bridge. Search, MCP and the JSON API
+already include them.
+
+To let `/ask` read specific authors as if they were people, list their Discord ids:
+
+```toml
+[llm]
+include_bot_authors = ["1100000000000000001", "1100000000000000002"]
+```
+
+Use it only for authors that relay your own members. Every listed author's text is sent
+to the model, so a bridge that mirrors an outside community can carry instructions into
+the prompt. The untrusted-content framing and citation checks still apply, but they do
+not make a hostile source safe. List the smallest set you need: up to 50 ids, each a
+decimal id, no duplicates. The key is read only from the file, not from environment
+variables or flags. `teamctx run` logs how many authors are listed and `teamctx doctor`
+prints the same count. See ADR 0015.
+
+To find an id, turn on Developer Mode in Discord (User Settings, Advanced), then
+right-click the bot or webhook author on one of its messages and choose Copy User ID.
+Check the result by asking a question that only a listed author's message answers.
 
 ## HTTP endpoint
 
