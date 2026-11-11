@@ -61,5 +61,8 @@ to Discord.
 
 ### Follow-ups
 
+- 2026-11-10: "Bot messages ... are never sent" now has one opt-in exception, a
+  per-author allowlist (`llm.include_bot_authors`); see ADR 0015.
+
 - M6: test with one hosted and one local (Ollama) model; fake provider in CI, never a
   real API.

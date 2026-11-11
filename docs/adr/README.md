@@ -48,3 +48,4 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`, `Deprecated`.
 | [0012](0012-agent-surfaces.md) | Agent surfaces: MCP, CLI client and Agent Skill | Accepted |
 | [0013](0013-okf-export.md) | Open Knowledge Format export | Accepted |
 | [0014](0014-measured-retrieval-quality.md) | Measured retrieval quality | Accepted |
+| [0015](0015-include-bot-authors-in-ask.md) | Opt-in allowlist of bot authors for `/ask` | Accepted |
