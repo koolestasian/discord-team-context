@@ -48,3 +48,4 @@ Statuses: `Proposed`, `Accepted`, `Superseded by NNNN`, `Deprecated`.
 | [0012](0012-agent-surfaces.md) | Agent surfaces: MCP, CLI client and Agent Skill | Accepted |
 | [0013](0013-okf-export.md) | Open Knowledge Format export | Accepted |
 | [0014](0014-measured-retrieval-quality.md) | Measured retrieval quality | Accepted |
+| [0016](0016-loopback-discord-api-url.md) | Loopback-only Discord API address for local testing | Accepted |
