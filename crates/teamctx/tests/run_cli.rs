@@ -37,7 +37,7 @@ type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], &'a str);
 fn run_refuses_bad_settings_before_any_network_call() {
     let dir = tempfile::tempdir().expect("temp dir");
     let token = [("TEAMCTX_DISCORD_TOKEN", BOT_TOKEN)];
-    let cases: [Case<'_>; 5] = [
+    let cases: [Case<'_>; 6] = [
         (&["run", "--guild-id", "123"], &[], "discord.token_env"),
         (
             &["run", "--guild-id", "123", "--timezone", "America/Toronto"],
@@ -53,6 +53,14 @@ fn run_refuses_bad_settings_before_any_network_call() {
             "discord.reaction_capture.enabled",
         ),
         (&["run"], &token, "discord.guild_id"),
+        (
+            &["run", "--guild-id", "123"],
+            &[
+                ("TEAMCTX_DISCORD_TOKEN", BOT_TOKEN),
+                ("TEAMCTX_DISCORD_API_URL", "https://discord.com:443"),
+            ],
+            "discord.api_url",
+        ),
         (
             &["run", "--guild-id", "123", "--bind", BOT_TOKEN],
             &token,
@@ -303,4 +311,73 @@ fn serve_answers_q_on_the_demo_record_without_discord() {
     let shown = all(&found);
     assert!(shown.contains("team chat data"), "framed output: {shown}");
     assert!(!shown.contains(&token), "the token must never be printed");
+}
+
+const LOCAL_API_WARNING: &str =
+    "using a local Discord API at http://127.0.0.1:4000; this is not discord.com";
+
+#[test]
+fn doctor_warns_only_when_a_local_discord_api_is_configured() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let token = ("TEAMCTX_DISCORD_TOKEN", BOT_TOKEN);
+    let local = teamctx(
+        dir.path(),
+        &["doctor", "--guild-id", "123"],
+        &[token, ("TEAMCTX_DISCORD_API_URL", "http://127.0.0.1:4000")],
+    );
+    assert_eq!(local.status.code(), Some(0), "{}", all(&local));
+    assert!(all(&local).contains(LOCAL_API_WARNING), "{}", all(&local));
+    assert!(!all(&local).contains(BOT_TOKEN));
+
+    let real = teamctx(dir.path(), &["doctor", "--guild-id", "123"], &[token]);
+    assert!(!all(&real).contains("local Discord API"));
+}
+
+/// Answers the first request with `401` and reports its request line.
+fn one_shot_api() -> (u16, std::sync::mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            let _ = sender.send(request_line.trim_end().to_owned());
+            let body = r#"{"message":"401: Unauthorized","code":0}"#;
+            let reply = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    (port, receiver)
+}
+
+#[test]
+fn live_doctor_sends_its_requests_to_the_local_api_and_never_the_token() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (port, requests) = one_shot_api();
+    let url = format!("http://127.0.0.1:{port}");
+    // Windows needs `SystemRoot` to open a socket in a process with an empty environment.
+    let system_root = std::env::var("SystemRoot").unwrap_or_default();
+    let mut env = vec![
+        ("TEAMCTX_DISCORD_TOKEN", BOT_TOKEN),
+        ("TEAMCTX_DISCORD_API_URL", url.as_str()),
+    ];
+    if !system_root.is_empty() {
+        env.push(("SystemRoot", system_root.as_str()));
+    }
+    let output = teamctx(dir.path(), &["doctor", "--live", "--guild-id", "123"], &env);
+    // The fake rejects the token, so the check fails; what matters is where it went.
+    assert_eq!(output.status.code(), Some(1), "{}", all(&output));
+    let request_line = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("the doctor did not reach the local API: {}", all(&output)));
+    assert_eq!(request_line, "GET /api/v10/users/@me HTTP/1.1");
+    let text = all(&output);
+    assert!(text.contains("using a local Discord API at"), "{text}");
+    assert!(text.contains(&url), "{text}");
+    assert!(!text.contains(BOT_TOKEN), "the output echoed the token");
 }

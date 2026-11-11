@@ -186,6 +186,24 @@ fn test_settings() -> Settings {
     settings(&config).unwrap()
 }
 
+#[test]
+fn settings_carry_the_local_discord_api_only_when_configured() {
+    assert!(test_settings().discord_api.is_none());
+    let config = config::load(
+        &format!(
+            "[discord]
+guild_id = '{GUILD}'
+api_url = 'http://127.0.0.1:4000'
+"
+        ),
+        |_| None,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    let api = settings(&config).unwrap().discord_api.unwrap();
+    assert_eq!(api.to_string(), "http://127.0.0.1:4000");
+}
+
 async fn start(history: &[(u64, &str)]) -> Running {
     start_with_ask(history, None).await
 }

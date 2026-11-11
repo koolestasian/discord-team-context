@@ -28,6 +28,7 @@ use teamctx_core::id::Snowflake;
 use teamctx_core::repo::{IngestWrite, RepoError, RepoResult};
 use teamctx_core::time::UnixMillis;
 use teamctx_core::when::{FixedOffset, Zone};
+use teamctx_discord::address::ApiAddress;
 use teamctx_discord::connector::{Clock, Connector, StatusSnapshot, Timing};
 use teamctx_discord::doctor::{self, DoctorReport, MessageContentIntent};
 use teamctx_discord::gateway::{Gateway, TwilightGateway};
@@ -287,6 +288,8 @@ pub(crate) struct Settings {
     pub(crate) retention_days: u32,
     pub(crate) public_bind_without_url: bool,
     pub(crate) llm: Option<config::Llm>,
+    /// A local Discord API to use instead of the real one (ADR 0016).
+    pub(crate) discord_api: Option<ApiAddress>,
 }
 
 /// Checks the parts of the configuration only `run` needs.
@@ -323,6 +326,7 @@ pub(crate) fn settings(config: &Config) -> Result<Settings, ConfigError> {
         retention_days: config.retention.max_age_days,
         public_bind_without_url: !bind.ip().is_loopback() && config.server.public_url.is_none(),
         llm: config.llm.clone(),
+        discord_api: config.discord_api_address()?,
     })
 }
 
@@ -671,6 +675,9 @@ pub(crate) fn run(options: &RunOptions, out: &mut impl Write, err: &mut impl Wri
     );
     let _ = out.flush();
     init_logging();
+    if let Some(api) = &settings.discord_api {
+        tracing::warn!("{}", local_api_warning(api));
+    }
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -681,12 +688,13 @@ pub(crate) fn run(options: &RunOptions, out: &mut impl Write, err: &mut impl Wri
     let shutdown = CancellationToken::new();
     let result = runtime.block_on(async {
         let ask = crate::ask::configure(settings.llm.as_ref(), |key| std::env::var(key).ok())?;
-        let gateway = TwilightGateway::new(&token, None).map_err(|_| RunError::Tls)?;
+        let gateway = TwilightGateway::new(&token, settings.discord_api.as_ref())
+            .map_err(|_| RunError::Tls)?;
         let rest = TwilightRest::new(
             &token,
             tokio::runtime::Handle::current(),
             shutdown.clone(),
-            None,
+            settings.discord_api.as_ref(),
         )
         .map_err(|_| RunError::Tls)?;
         drop(token);
@@ -722,6 +730,12 @@ pub(crate) fn run(options: &RunOptions, out: &mut impl Write, err: &mut impl Wri
     }
 }
 
+/// The one-line notice that Discord traffic goes to a local emulator (ADR 0016). The address
+/// is not a secret; the token is never part of it.
+pub(crate) fn local_api_warning(api: &ApiAddress) -> String {
+    format!("using a local Discord API at {api}; this is not discord.com")
+}
+
 /// `teamctx doctor --live`: the offline checks, then read-only Discord checks.
 pub(crate) fn doctor_live(
     options: &OfflineOptions,
@@ -752,6 +766,10 @@ pub(crate) fn doctor_live(
     let Some(guild) = Snowflake::new(guild.get()) else {
         return 1;
     };
+    let Ok(discord_api) = config.discord_api_address() else {
+        let _ = writeln!(err, "error: discord.api_url is not a loopback address");
+        return 1;
+    };
     let _ = writeln!(out, "\nLive checks (read-only requests to Discord):");
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -765,7 +783,7 @@ pub(crate) fn doctor_live(
             &token,
             tokio::runtime::Handle::current(),
             CancellationToken::new(),
-            None,
+            discord_api.as_ref(),
         )
         .map_err(|_| None)?;
         doctor::check(&rest, guild).await.map_err(Some)

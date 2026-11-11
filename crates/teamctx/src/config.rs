@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
+use teamctx_discord::address::{ApiAddress, ApiAddressError};
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -43,6 +44,8 @@ pub(crate) struct Discord {
     pub(crate) include_channels: Vec<String>,
     pub(crate) exclude_channels: Vec<String>,
     pub(crate) reaction_capture: ReactionCapture,
+    /// Loopback-only address of a local Discord emulator (ADR 0016). Absent: real Discord.
+    pub(crate) api_url: Option<String>,
 }
 impl Default for Discord {
     fn default() -> Self {
@@ -52,6 +55,7 @@ impl Default for Discord {
             include_channels: Vec::new(),
             exclude_channels: Vec::new(),
             reaction_capture: ReactionCapture::default(),
+            api_url: None,
         }
     }
 }
@@ -148,6 +152,7 @@ const OVERRIDES: &[(&str, &str, &str)] = &[
     ("TEAMCTX_TIMEZONE", "server.timezone", "string"),
     ("TEAMCTX_GUILD_ID", "discord.guild_id", "string"),
     ("TEAMCTX_TOKEN_ENV", "discord.token_env", "string"),
+    ("TEAMCTX_DISCORD_API_URL", "discord.api_url", "string"),
     (
         "TEAMCTX_INCLUDE_CHANNELS",
         "discord.include_channels",
@@ -304,6 +309,61 @@ fn http_url(value: &str) -> bool {
     })
 }
 
+const API_URL_HELP: &str = "must be http:// or https:// with localhost, a 127.x.x.x address or [::1], and an explicit port, for example http://127.0.0.1:4000";
+
+/// Parses `discord.api_url` (ADR 0016): the address of a local Discord emulator. The
+/// grammar is deliberately narrow, because a bot token is sent to this address: scheme
+/// `http` or `https`, a loopback host, an explicit port, and nothing after the port but an
+/// optional `/`. Reasons are fixed text and never echo the value.
+fn parse_api_url(value: &str) -> Result<ApiAddress, &'static str> {
+    let (tls, rest) = if let Some(rest) = value.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = value.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        return Err(API_URL_HELP);
+    };
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err("must not contain whitespace, control characters or backslashes");
+    }
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    if !(tail.is_empty() || tail == "/") {
+        return Err("must not have a path, query or fragment");
+    }
+    if authority.contains('@') {
+        return Err("must not contain credentials");
+    }
+    // The port must be written out; `Url` hides an explicit default port, so read the text.
+    let port_text = match authority.strip_prefix('[') {
+        Some(inner) => inner.split_once("]:").map(|(_, port)| port),
+        None => authority.rsplit_once(':').map(|(_, port)| port),
+    };
+    let port: u16 = port_text
+        .filter(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|port| port.parse().ok())
+        .ok_or("needs an explicit port, for example http://127.0.0.1:4000")?;
+    // `Url` normalises the host (for example `127.1`); cross-check it against the text so a
+    // parser difference cannot hide another host.
+    let url = reqwest::Url::parse(value).map_err(|_| API_URL_HELP)?;
+    if url.port_or_known_default() != Some(port) || !url.username().is_empty() {
+        return Err(API_URL_HELP);
+    }
+    let host = url.host_str().ok_or(API_URL_HELP)?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    ApiAddress::new(host, port, tls).map_err(|error| match error {
+        ApiAddressError::NotLoopback => {
+            "the host must be localhost, a 127.x.x.x address or [::1]; the bot token is never sent anywhere else"
+        }
+        ApiAddressError::ZeroPort => "the port must not be zero",
+    })
+}
+
 impl Config {
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
         if self.server.bind.parse::<SocketAddr>().is_err() {
@@ -350,6 +410,7 @@ impl Config {
                 "channel names must not be empty or contain control characters",
             ));
         }
+        self.discord_api_address()?;
         if self.discord.reaction_capture.enabled
             && self.discord.reaction_capture.decision.trim().is_empty()
         {
@@ -397,6 +458,15 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The validated `discord.api_url`, or `None` for the real Discord.
+    pub(crate) fn discord_api_address(&self) -> Result<Option<ApiAddress>, ConfigError> {
+        self.discord
+            .api_url
+            .as_deref()
+            .map(|value| parse_api_url(value).map_err(|reason| invalid("discord.api_url", reason)))
+            .transpose()
     }
 
     /// Denylist wins; an empty allowlist includes every channel the bot can see.
@@ -506,6 +576,96 @@ mod tests {
             symlink(&path, &link).unwrap();
             assert!(!check_secrets_file(&link).unwrap());
         }
+    }
+
+    fn with_api_url(value: &str) -> Result<Config, ConfigError> {
+        let text = format!("[discord]\nguild_id = '123'\napi_url = '{value}'\n");
+        load(&text, |_| None, &BTreeMap::new())
+    }
+
+    #[test]
+    fn api_url_accepts_loopback_addresses_with_a_port() {
+        for (value, shown) in [
+            ("http://127.0.0.1:4000", "http://127.0.0.1:4000"),
+            ("http://localhost:4000", "http://localhost:4000"),
+            ("http://[::1]:4000", "http://[::1]:4000"),
+            ("https://127.0.0.2:8443", "https://127.0.0.2:8443"),
+            ("http://127.0.0.1:4000/", "http://127.0.0.1:4000"),
+        ] {
+            let config = with_api_url(value).unwrap();
+            let address = config.discord_api_address().unwrap().unwrap();
+            assert_eq!(address.to_string(), shown, "{value}");
+        }
+    }
+
+    #[test]
+    fn api_url_rejects_everything_else() {
+        for value in [
+            "",
+            "http://127.0.0.1",
+            "http://localhost",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:80x",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:99999",
+            "ftp://127.0.0.1:4000",
+            "127.0.0.1:4000",
+            "HTTP://127.0.0.1:4000",
+            "https://discord.com",
+            "https://discord.com:443",
+            "http://example.com:4000",
+            "http://0.0.0.0:4000",
+            "http://10.0.0.1:4000",
+            "http://192.168.1.5:4000",
+            "http://[::ffff:127.0.0.1]:4000",
+            "http://[::]:4000",
+            "http://localhost.example.com:4000",
+            "http://127.0.0.1.nip.io:4000",
+            "http://a@127.0.0.1:4000",
+            "http://a:b@127.0.0.1:4000",
+            "http://@127.0.0.1:4000",
+            "http://127.0.0.1:4000/api",
+            "http://127.0.0.1:4000//",
+            "http://127.0.0.1:4000?x=1",
+            "http://127.0.0.1:4000/?x=1",
+            "http://127.0.0.1:4000#fragment",
+            "http://127.0.0.1:4000/#fragment",
+            " http://127.0.0.1:4000",
+            "http://127.0.0.1:4000 ",
+            "http://127.0.0.1:4000\\",
+            "http:\\127.0.0.1:4000",
+            "http:///127.0.0.1:4000",
+        ] {
+            let error = with_api_url(value).unwrap_err();
+            assert_eq!(error.field, "discord.api_url", "{value:?}");
+        }
+    }
+
+    #[test]
+    fn api_url_errors_do_not_echo_the_value() {
+        let error = with_api_url("http://user:fake-secret@127.0.0.1:4000").unwrap_err();
+        assert_eq!(error.field, "discord.api_url");
+        assert!(!format!("{error:?} {error}").contains("fake-secret"));
+    }
+
+    #[test]
+    fn api_url_is_off_by_default_and_has_an_environment_override() {
+        let config = load(file(), |_| None, &BTreeMap::new()).unwrap();
+        assert!(config.discord.api_url.is_none());
+        assert!(config.discord_api_address().unwrap().is_none());
+
+        let env = |key: &str| {
+            (key == "TEAMCTX_DISCORD_API_URL").then(|| "http://localhost:4000".to_owned())
+        };
+        let config = load(file(), env, &BTreeMap::new()).unwrap();
+        let address = config.discord_api_address().unwrap().unwrap();
+        assert_eq!(address.to_string(), "http://localhost:4000");
+
+        let bad = |key: &str| {
+            (key == "TEAMCTX_DISCORD_API_URL").then(|| "https://discord.com:443".to_owned())
+        };
+        let error = load(file(), bad, &BTreeMap::new()).unwrap_err();
+        assert_eq!(error.field, "discord.api_url");
     }
 }
 
@@ -653,6 +813,9 @@ pub(crate) fn execute(
             out,
             "Warning: server.bind is not loopback; configure authenticated private access before serving."
         )?;
+    }
+    if let Some(api) = config.discord_api_address()? {
+        writeln!(out, "Warning: {}", crate::run::local_api_warning(&api))?;
     }
     writeln!(
         out,
