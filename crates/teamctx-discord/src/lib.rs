@@ -5,6 +5,7 @@
 //! interactions. Everything it learns goes through `teamctx-store`; it never talks to the
 //! server or LLM crates.
 
+pub mod address;
 pub mod connector;
 pub mod doctor;
 pub mod gateway;

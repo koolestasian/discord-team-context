@@ -20,8 +20,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use thiserror::Error;
-use twilight_gateway::{CloseFrame, Intents, Message, Shard, ShardId, StreamExt};
+use twilight_gateway::{
+    CloseFrame, ConfigBuilder, Intents, Message, Shard, ShardId, ShardState, StreamExt,
+};
 
+use crate::address::ApiAddress;
 use crate::secret::BotToken;
 
 /// The intents the connector requests (plan section 7.1), and nothing else.
@@ -82,23 +85,72 @@ pub enum GatewaySetupError {
 #[derive(Debug)]
 pub struct TwilightGateway {
     shard: Shard,
+    proxy: Option<String>,
 }
 
 impl TwilightGateway {
     /// Creates the shard. No connection is made until [`Gateway::next_event`] is polled.
     ///
+    /// With `api` set the shard connects to that loopback address (`ws://host:port`, or
+    /// `wss://` for an `https` address) instead of the real gateway, and stays there when it
+    /// resumes (see `pin_resume`). `None` is the real gateway.
+    ///
     /// # Errors
     ///
     /// [`GatewaySetupError::Tls`] if TLS cannot be set up.
-    pub fn new(token: &BotToken) -> Result<Self, GatewaySetupError> {
+    pub fn new(token: &BotToken, api: Option<&ApiAddress>) -> Result<Self, GatewaySetupError> {
         let token = token.expose().to_owned();
-        // `Shard::new` unwraps the TLS connector setup. A panic there is turned into an
+        let proxy = api.map(ApiAddress::gateway_url);
+        let configured = proxy.clone();
+        // `Config::new` unwraps the TLS connector setup. A panic there is turned into an
         // error so the host can report it and exit cleanly.
         catch_unwind(AssertUnwindSafe(move || {
-            Shard::new(ShardId::ONE, token, INTENTS)
+            let mut config = ConfigBuilder::new(token, INTENTS);
+            if let Some(url) = configured {
+                config = config.proxy_url(url);
+            }
+            Shard::with_config(ShardId::ONE, config.build())
         }))
-        .map(|shard| Self { shard })
+        .map(|shard| Self { shard, proxy })
         .map_err(|_| GatewaySetupError::Tls)
+    }
+
+    /// Keeps a shard that was pointed at a local address there when it resumes.
+    ///
+    /// `twilight-gateway` resumes to the `resume_gateway_url` that `READY` carried, not to
+    /// its configured proxy, and the resume frame holds the bot token. A local emulator
+    /// normally answers with its own address, but nothing may send the token elsewhere, so
+    /// once the shard has dropped its connection (nothing queued, nothing in flight) and
+    /// its resume address differs from the configured one, the shard is rebuilt with the
+    /// same session and the configured address as the resume address.
+    fn pin_resume(&mut self) {
+        let Some(proxy) = self.proxy.as_deref() else {
+            return;
+        };
+        if !matches!(self.shard.state(), ShardState::Disconnected { .. }) {
+            return;
+        }
+        let (Some(session), Some(resume)) = (self.shard.session(), self.shard.resume_url()) else {
+            return;
+        };
+        if resume.trim_end_matches('/') == proxy.trim_end_matches('/') {
+            return;
+        }
+        let session = session.clone();
+        let id = self.shard.id();
+        let token = self.shard.config().token().to_owned();
+        let proxy = proxy.to_owned();
+        // As in `new`, a TLS setup panic keeps the old shard; it is not expected twice.
+        if let Ok(shard) = catch_unwind(AssertUnwindSafe(move || {
+            let config = ConfigBuilder::new(token, INTENTS)
+                .proxy_url(proxy.clone())
+                .resume_url(proxy)
+                .session(session)
+                .build();
+            Shard::with_config(id, config)
+        })) {
+            self.shard = shard;
+        }
     }
 }
 
@@ -116,8 +168,14 @@ impl Gateway for TwilightGateway {
         let item = poll_fn(|cx| poll_message(&mut self.shard, cx)).await?;
         Some(match item {
             Ok(Message::Text(text)) => GatewayEvent::Text(text),
-            Ok(Message::Close(frame)) => GatewayEvent::Closed(frame.map(|f| f.code)),
-            Err(_) => GatewayEvent::ReceiveFailed,
+            Ok(Message::Close(frame)) => {
+                self.pin_resume();
+                GatewayEvent::Closed(frame.map(|f| f.code))
+            }
+            Err(_) => {
+                self.pin_resume();
+                GatewayEvent::ReceiveFailed
+            }
         })
     }
 
@@ -129,6 +187,55 @@ impl Gateway for TwilightGateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use twilight_gateway::Session;
+
+    const PROXY: &str = "ws://127.0.0.1:4000";
+    const ELSEWHERE: &str = "wss://gateway-elsewhere.invalid";
+
+    /// A shard in the state after a dropped connection: a session to resume and a resume
+    /// address as `READY` would have set it.
+    fn dropped_shard(resume_url: &str) -> Shard {
+        let config = ConfigBuilder::new("FAKE-token".to_owned(), INTENTS)
+            .proxy_url(PROXY.to_owned())
+            .session(Session::new(7, "fake-session".to_owned()))
+            .resume_url(resume_url.to_owned())
+            .build();
+        Shard::with_config(ShardId::ONE, config)
+    }
+
+    #[tokio::test]
+    async fn a_resume_address_from_ready_is_replaced_by_the_configured_one() {
+        let mut gateway = TwilightGateway {
+            shard: dropped_shard(ELSEWHERE),
+            proxy: Some(PROXY.to_owned()),
+        };
+        gateway.pin_resume();
+        assert_eq!(gateway.shard.resume_url(), Some(PROXY));
+        let session = gateway.shard.session().expect("the session is kept");
+        assert_eq!((session.id(), session.sequence()), ("fake-session", 7));
+        assert_eq!(gateway.shard.config().proxy_url(), Some(PROXY));
+    }
+
+    #[tokio::test]
+    async fn the_real_service_keeps_its_own_resume_address() {
+        let mut gateway = TwilightGateway {
+            shard: dropped_shard(ELSEWHERE),
+            proxy: None,
+        };
+        gateway.pin_resume();
+        assert_eq!(gateway.shard.resume_url(), Some(ELSEWHERE));
+    }
+
+    #[tokio::test]
+    async fn a_matching_resume_address_is_left_alone() {
+        let mut gateway = TwilightGateway {
+            shard: dropped_shard("ws://127.0.0.1:4000/"),
+            proxy: Some(PROXY.to_owned()),
+        };
+        gateway.pin_resume();
+        assert_eq!(gateway.shard.resume_url(), Some("ws://127.0.0.1:4000/"));
+    }
 
     #[test]
     fn requests_exactly_the_planned_intents() {

@@ -681,9 +681,14 @@ pub(crate) fn run(options: &RunOptions, out: &mut impl Write, err: &mut impl Wri
     let shutdown = CancellationToken::new();
     let result = runtime.block_on(async {
         let ask = crate::ask::configure(settings.llm.as_ref(), |key| std::env::var(key).ok())?;
-        let gateway = TwilightGateway::new(&token).map_err(|_| RunError::Tls)?;
-        let rest = TwilightRest::new(&token, tokio::runtime::Handle::current(), shutdown.clone())
-            .map_err(|_| RunError::Tls)?;
+        let gateway = TwilightGateway::new(&token, None).map_err(|_| RunError::Tls)?;
+        let rest = TwilightRest::new(
+            &token,
+            tokio::runtime::Handle::current(),
+            shutdown.clone(),
+            None,
+        )
+        .map_err(|_| RunError::Tls)?;
         drop(token);
         let listener = TcpListener::bind(settings.bind)
             .await
@@ -760,6 +765,7 @@ pub(crate) fn doctor_live(
             &token,
             tokio::runtime::Handle::current(),
             CancellationToken::new(),
+            None,
         )
         .map_err(|_| None)?;
         doctor::check(&rest, guild).await.map_err(Some)

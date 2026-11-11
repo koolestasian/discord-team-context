@@ -37,6 +37,7 @@ use twilight_model::application::command::Command;
 use twilight_model::http::interaction::InteractionResponse;
 use twilight_model::id::Id;
 
+use crate::address::ApiAddress;
 use crate::interactions::payload::InteractionToken;
 use crate::interactions::{InteractionApi, Reply};
 use crate::secret::BotToken;
@@ -88,6 +89,9 @@ pub struct TwilightRest {
 impl TwilightRest {
     /// Creates the client. No request is made.
     ///
+    /// With `api` set, every request (reads, the sync and interaction replies) goes to that
+    /// loopback address instead of the real service (ADR 0016). `None` is the real service.
+    ///
     /// # Errors
     ///
     /// [`RestSetupError::Tls`] if TLS cannot be set up.
@@ -95,13 +99,18 @@ impl TwilightRest {
         token: &BotToken,
         handle: Handle,
         cancel: CancellationToken,
+        api: Option<&ApiAddress>,
     ) -> Result<Self, RestSetupError> {
         let token = token.expose().to_owned();
+        let proxy = api.map(|api| (api.authority(), api.use_http()));
         let client = catch_unwind(AssertUnwindSafe(move || {
-            Client::builder()
-                .token(token)
-                .timeout(REQUEST_TIMEOUT)
-                .build()
+            let mut builder = Client::builder().token(token).timeout(REQUEST_TIMEOUT);
+            if let Some((authority, use_http)) = proxy {
+                // Every request, the interaction replies included, is then sent to
+                // `http(s)://<authority>/api/v10/...` instead of the real service.
+                builder = builder.proxy(authority, use_http);
+            }
+            builder.build()
         }))
         .map_err(|_| RestSetupError::Tls)?;
         Ok(Self {
