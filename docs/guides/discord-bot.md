@@ -183,6 +183,32 @@ check it by hand on the throwaway server before trusting the setup:
    platform, and the date. If any step fails with "Missing Permissions", stop and
    revisit ADR 0005 with the maintainer before changing the invite.
 
+## Testing against a local emulator
+
+For automated end-to-end tests, `[discord] api_url` (or `TEAMCTX_DISCORD_API_URL`) points
+`teamctx run` and `teamctx doctor --live` at a local program that imitates Discord instead
+of discord.com:
+
+```toml
+[discord]
+api_url = "http://127.0.0.1:4000"
+```
+
+- It is for loopback addresses only: `localhost`, an IPv4 address in `127.0.0.0/8` or
+  `[::1]`, with an explicit port, `http` or `https`, and nothing after the port. Anything
+  else is refused at start-up, so a real bot token can only ever be sent to discord.com or
+  to the same machine. See [ADR 0016](../adr/0016-loopback-discord-api-url.md).
+- With it set, REST calls (sync, command registration, interaction replies), the gateway
+  connection and its resumes all go to that address, and `run` and `doctor` print `using a
+  local Discord API at <address>; this is not discord.com`. The invite URL from `init` still
+  points at Discord.
+- The emulator must speak Discord's REST API v10 and the JSON gateway (identify, heartbeat,
+  resume) and interactions. Use the emulator's own fake bot token and application, never a
+  real token.
+- Passing against an emulator shows how teamctx behaves against that emulator's reading of
+  the API. It does not replace the checks on a real test server in sections 5 and 6, which
+  must still be done before a release.
+
 ## If a token leaks
 
 Reset it on the Bot page, replace the process environment value and restart the process
@@ -202,6 +228,7 @@ an error. Without it, `teamctx.toml` is read only if present. Unknown fields are
 | TEAMCTX_TIMEZONE | server.timezone |
 | TEAMCTX_GUILD_ID | discord.guild_id |
 | TEAMCTX_TOKEN_ENV | discord.token_env |
+| TEAMCTX_DISCORD_API_URL | discord.api_url (loopback only; see "Testing against a local emulator") |
 | TEAMCTX_INCLUDE_CHANNELS / TEAMCTX_EXCLUDE_CHANNELS | discord.include_channels / exclude_channels (comma-separated) |
 | TEAMCTX_REACTION_CAPTURE / TEAMCTX_DECISION_EMOJI | discord.reaction_capture.enabled / decision |
 | TEAMCTX_BACKFILL_DAYS / TEAMCTX_RECHECK_WINDOW_HOURS | sync.backfill_days / recheck_window_hours |

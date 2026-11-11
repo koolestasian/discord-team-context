@@ -12,6 +12,12 @@ release.
 
 ### Added
 
+- `[discord] api_url` (or `TEAMCTX_DISCORD_API_URL`): an optional, loopback-only address that
+  points `teamctx run` and `doctor --live` (REST, the gateway and its resumes, interaction
+  replies) at a local Discord emulator for end-to-end tests. Anything that is not
+  `localhost`, `127.0.0.0/8` or `[::1]` with an explicit port is refused, so a bot token never
+  leaves the machine through it; a notice is printed when it is set. See ADR 0016 and
+  "Testing against a local emulator" in `docs/guides/discord-bot.md`.
 - Optional `/ask question` and `/catchup summarize:true` in `teamctx run`, enabled by
   `[llm]`, with scoped retrieval, validated citations, escaped ephemeral replies and
   fixed errors. `POST /api/v1/ask` uses the same pipeline behind bearer authentication.

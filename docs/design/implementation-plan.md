@@ -380,6 +380,9 @@ CREATE TABLE user_state (                   -- e.g. last /catchup per member
   in the Developer Portal; fine without verification under 100 servers), plus
   `GUILD_MESSAGE_REACTIONS` only if reaction capture is on.
 - Public Bot: off.
+- Testing aid: the optional `[discord] api_url` accepts only a loopback address and points
+  REST, the gateway and interaction replies at a local Discord emulator instead of Discord
+  (ADR 0016); real Discord stays the default.
 
 ### 7.2 Sync algorithm
 
@@ -766,6 +769,10 @@ long, who can read it, what goes to the LLM, how to delete everything
 | Security | injection corpus (≥30 hostile messages); "no write calls" check; secrets never in logs (log-capture test) | CI |
 | End-to-end | `teamctx demo` → MCP `tools/list` + `context_for` over HTTP → web API | CI on Linux, macOS, Windows |
 | Manual | real test server (never the team's) for US-1, US-3–US-10 | checklist in `docs/testing/manual.md` before each release |
+
+A local Discord emulator, reached through the loopback-only `[discord] api_url` (ADR 0016),
+can drive `run` and `doctor --live` end to end in tests; it does not replace the manual checks
+on a real test server.
 
 Coverage via `cargo llvm-cov`; target ≥ 80% lines on `core` and `store`, reported (not
 gating) elsewhere. Every bug fix gets a regression test.
