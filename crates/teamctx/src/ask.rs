@@ -14,7 +14,7 @@ use teamctx_llm::bundle::{Items, Scope};
 use teamctx_llm::provider::{Completion, CompletionRequest, LlmProvider};
 use teamctx_llm::{
     Answer, AnthropicConfig, AnthropicMessages, ApiKey, AskConfig, AskError, AskPipeline,
-    AskRequest, LlmError, OpenAiCompatible, OpenAiConfig, without_urls,
+    AskRequest, BundleLimits, LlmError, OpenAiCompatible, OpenAiConfig, without_urls,
 };
 use teamctx_server::ask as api;
 use teamctx_store::Store;
@@ -156,6 +156,10 @@ pub(crate) fn configure(
                 // hourly token limit in plan section 12.
                 max_tokens_per_hour: u64::MAX,
                 max_tokens_per_day: config.max_tokens_per_day,
+            },
+            bundle: BundleLimits {
+                include_bot_authors: crate::config::bot_authors(&config.include_bot_authors)?,
+                ..BundleLimits::default()
             },
             ..AskConfig::default()
         },
@@ -389,5 +393,30 @@ mod tests {
             config.max_tokens_per_day
         );
         assert_eq!(setup.config.budget.max_tokens_per_hour, u64::MAX);
+        assert!(setup.config.bundle.include_bot_authors.is_empty());
+    }
+
+    #[test]
+    fn setup_passes_the_bot_author_allowlist_to_the_pipeline() {
+        let mut config = Llm {
+            provider: "openai_compatible".to_owned(),
+            base_url: "http://127.0.0.1:1234/v1".to_owned(),
+            model: "fictional-model".to_owned(),
+            include_bot_authors: vec!["1100000000000000001".to_owned(), "42".to_owned()],
+            ..Llm::default()
+        };
+        let setup = configure(Some(&config), |_| None).unwrap().unwrap();
+        let listed: Vec<u64> = setup
+            .config
+            .bundle
+            .include_bot_authors
+            .iter()
+            .map(|id| id.get())
+            .collect();
+        assert_eq!(listed, [42, 1_100_000_000_000_000_001]);
+        // A value that config validation would refuse is refused here too.
+        config.include_bot_authors = vec!["0".to_owned()];
+        let error = configure(Some(&config), |_| None).unwrap_err();
+        assert_eq!(error.field, "llm.include_bot_authors");
     }
 }

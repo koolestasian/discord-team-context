@@ -101,6 +101,8 @@ pub(crate) struct Llm {
     pub(crate) api_key_env: String,
     pub(crate) max_questions_per_member_per_hour: u32,
     pub(crate) max_tokens_per_day: u64,
+    /// Discord ids of bot or webhook authors whose messages `/ask` may read (ADR 0015).
+    pub(crate) include_bot_authors: Vec<String>,
 }
 impl Default for Llm {
     fn default() -> Self {
@@ -111,6 +113,7 @@ impl Default for Llm {
             api_key_env: "TEAMCTX_LLM_KEY".to_owned(),
             max_questions_per_member_per_hour: 10,
             max_tokens_per_day: 200_000,
+            include_bot_authors: Vec::new(),
         }
     }
 }
@@ -268,6 +271,30 @@ pub(crate) fn load(
     Ok(config)
 }
 
+/// The most bot or webhook ids `llm.include_bot_authors` may list.
+const MAX_BOT_AUTHORS: usize = 50;
+
+/// Parses `llm.include_bot_authors`: decimal Discord ids, no duplicates, at most
+/// [`MAX_BOT_AUTHORS`]. Errors name the field and never echo a value.
+pub(crate) fn bot_authors(
+    ids: &[String],
+) -> Result<std::collections::BTreeSet<teamctx_core::id::Snowflake>, ConfigError> {
+    const FIELD: &str = "llm.include_bot_authors";
+    if ids.len() > MAX_BOT_AUTHORS {
+        return Err(invalid(FIELD, "lists too many ids (the limit is 50)"));
+    }
+    let mut parsed = std::collections::BTreeSet::new();
+    for id in ids {
+        let raw = snowflake(id, FIELD)?;
+        let id = teamctx_core::id::Snowflake::new(raw.get())
+            .ok_or_else(|| invalid(FIELD, "Discord id is out of range"))?;
+        if !parsed.insert(id) {
+            return Err(invalid(FIELD, "lists the same id twice"));
+        }
+    }
+    Ok(parsed)
+}
+
 pub(crate) fn snowflake(value: &str, field: &'static str) -> Result<NonZeroU64, ConfigError> {
     if value.starts_with('0') || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid(
@@ -395,6 +422,7 @@ impl Config {
                     "question and token limits must be greater than zero",
                 ));
             }
+            bot_authors(&llm.include_bot_authors)?;
         }
         Ok(())
     }
@@ -486,6 +514,60 @@ mod tests {
             );
         }
         assert!(load("[discord]\nguild_id='123'\n[llm]\nprovider='anthropic'\nbase_url='https://api.anthropic.com'\nmodel='example-model'", |_| None, &BTreeMap::new()).is_ok());
+    }
+
+    fn llm_file(extra: &str) -> String {
+        format!(
+            "[discord]
+guild_id='123'
+[llm]
+provider='anthropic'
+base_url='https://api.anthropic.com'
+model='example-model'
+{extra}"
+        )
+    }
+
+    #[test]
+    fn include_bot_authors_defaults_to_empty_and_accepts_valid_ids() {
+        let none = load(&llm_file(""), |_| None, &BTreeMap::new()).unwrap();
+        assert!(none.llm.unwrap().include_bot_authors.is_empty());
+        let listed = load(
+            &llm_file("include_bot_authors = ['1100000000000000001', '42']"),
+            |_| None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            listed.llm.unwrap().include_bot_authors,
+            ["1100000000000000001", "42"]
+        );
+        let fifty: Vec<String> = (1..=50).map(|n| format!("'{n}'")).collect();
+        let text = llm_file(&format!("include_bot_authors = [{}]", fifty.join(",")));
+        assert!(load(&text, |_| None, &BTreeMap::new()).is_ok());
+    }
+
+    #[test]
+    fn include_bot_authors_rejects_bad_values_by_field_name() {
+        let fifty_one: Vec<String> = (1..=51).map(|n| format!("'{n}'")).collect();
+        let too_many = format!("include_bot_authors = [{}]", fifty_one.join(","));
+        for list in [
+            "include_bot_authors = ['abc']",
+            "include_bot_authors = ['0']",
+            "include_bot_authors = ['-5']",
+            "include_bot_authors = ['+5']",
+            "include_bot_authors = ['']",
+            "include_bot_authors = [' 5']",
+            "include_bot_authors = ['5 ']",
+            "include_bot_authors = ['18446744073709551616']",
+            "include_bot_authors = ['5', '5']",
+            too_many.as_str(),
+        ] {
+            let error = load(&llm_file(list), |_| None, &BTreeMap::new()).unwrap_err();
+            assert_eq!(error.field, "llm.include_bot_authors", "{list}");
+            // House style: name the field, never echo the value.
+            assert!(!error.to_string().contains("abc"), "{list}");
+        }
     }
 
     #[test]
@@ -663,6 +745,13 @@ pub(crate) fn execute(
             "disabled"
         }
     )?;
+    if let Some(llm) = &config.llm {
+        writeln!(
+            out,
+            "Bot authors included for /ask: {}",
+            bot_authors(&llm.include_bot_authors)?.len()
+        )?;
+    }
     let included_names = config
         .discord
         .include_channels

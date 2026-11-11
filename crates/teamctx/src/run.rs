@@ -421,6 +421,12 @@ where
         .map_err(|_| RunError::Store)?;
     let zone = FixedOffset::from_seconds(settings.utc_offset_seconds)
         .ok_or_else(|| usage("server.timezone", TIMEZONE_HELP))?;
+    if let Some(setup) = &ask {
+        tracing::info!(
+            bot_authors = setup.config.bundle.include_bot_authors.len(),
+            "bot authors included for /ask"
+        );
+    }
     let ask = ask
         .map(|setup| setup.open(&db, zone))
         .transpose()?

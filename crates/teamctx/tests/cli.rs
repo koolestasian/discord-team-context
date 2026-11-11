@@ -93,6 +93,48 @@ fn offline_init_and_doctor_never_echo_tokens_or_claim_live_checks() -> TestResul
 }
 
 #[test]
+fn doctor_reports_how_many_bot_authors_ask_includes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("teamctx.toml");
+    std::fs::write(
+        &path,
+        "[discord]
+guild_id = '123'
+[llm]
+provider = 'openai_compatible'
+         base_url = 'http://127.0.0.1:1234/v1'
+model = 'fictional-model'
+         include_bot_authors = ['1100000000000000001', '1100000000000000002']
+",
+    )?;
+    let doctor = Command::new(env!("CARGO_BIN_EXE_teamctx"))
+        .current_dir(dir.path())
+        .env_clear()
+        .args(["doctor", "--config"])
+        .arg(&path)
+        .output()?;
+    let output = stdout(&doctor)?;
+    assert!(
+        output.contains("Bot authors included for /ask: 2"),
+        "{output}"
+    );
+    assert!(
+        !output.contains("1100000000000000001"),
+        "ids are not echoed"
+    );
+
+    // Without [llm] there is nothing to report.
+    let empty = tempfile::tempdir()?;
+    let plain = Command::new(env!("CARGO_BIN_EXE_teamctx"))
+        .current_dir(empty.path())
+        .env_clear()
+        .args(["doctor", "--guild-id", "123"])
+        .output()?;
+    assert!(!stdout(&plain)?.contains("Bot authors"));
+    Ok(())
+}
+
+#[test]
 fn invalid_config_points_to_field_without_echoing_its_value() -> TestResult {
     let dir = tempfile::tempdir()?;
     let output = Command::new(env!("CARGO_BIN_EXE_teamctx"))
