@@ -2,7 +2,9 @@
 //! messages with their thread neighbours, bounded by item count and size.
 //!
 //! What never goes in: messages from excluded channels (the store never returns them),
-//! messages written by bots, and entries whose title was copied from such a message.
+//! messages written by bots or webhooks unless their author id is in
+//! [`BundleLimits::include_bot_authors`] (ADR 0015), and entries whose title was copied
+//! from such a message.
 //! With a [`Scope::Channels`] (a Discord member's question) nothing from a channel outside
 //! the scope goes in either, and neither does an entry that cites such a message, exactly
 //! as the Discord replies hide them.
@@ -11,7 +13,7 @@
 //! message content). [`Bundle::framed`] encodes all of it with
 //! [`teamctx_core::framing::frame`], so there is no unframed path from chat to prompt.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use teamctx_core::citation::{CitationId, DiscordMessageLink};
 use teamctx_core::framing;
@@ -64,8 +66,8 @@ pub struct Items {
     pub messages: Vec<MessageId>,
 }
 
-/// Bounds for one bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Bounds and author rules for one bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleLimits {
     /// Most sources (entries plus messages) in the bundle.
     pub max_items: usize,
@@ -82,6 +84,10 @@ pub struct BundleLimits {
     pub neighbours_before: u32,
     /// Neighbours kept after each message hit.
     pub neighbours_after: u32,
+    /// External ids of bot or webhook authors whose messages are treated like people's
+    /// (`llm.include_bot_authors`, ADR 0015). Every other bot author stays excluded.
+    /// Empty by default.
+    pub include_bot_authors: BTreeSet<Snowflake>,
 }
 
 impl Default for BundleLimits {
@@ -94,6 +100,7 @@ impl Default for BundleLimits {
             max_message_hits: 12,
             neighbours_before: 2,
             neighbours_after: 1,
+            include_bot_authors: BTreeSet::new(),
         }
     }
 }
@@ -488,8 +495,8 @@ impl<'a, R: Retrieval + ?Sized> Lookup<'a, R> {
         Ok(guild)
     }
 
-    /// A message as a source line. `None` for bot authors and unknown or excluded
-    /// channels.
+    /// A message as a source line. `None` for unlisted bot authors and unknown or
+    /// excluded channels.
     fn message_source(
         &mut self,
         message: &StoredMessage,
@@ -499,7 +506,7 @@ impl<'a, R: Retrieval + ?Sized> Lookup<'a, R> {
             Some(id) => self.member(id)?,
             None => None,
         };
-        if author.as_ref().is_some_and(|a| a.is_bot) {
+        if is_withheld_bot(author.as_ref(), limits) {
             return Ok(None);
         }
         let Some(channel) = self.channel(message.channel)? else {
@@ -527,7 +534,7 @@ impl<'a, R: Retrieval + ?Sized> Lookup<'a, R> {
     }
 
     /// An entry as a source line. `None` when its title was copied from a message that
-    /// must not be sent (bot author, excluded channel).
+    /// must not be sent (unlisted bot author, excluded channel).
     fn entry_source(
         &mut self,
         entry: &RecordEntry,
@@ -546,7 +553,7 @@ impl<'a, R: Retrieval + ?Sized> Lookup<'a, R> {
                         Some(id) => self.member(id)?,
                         None => None,
                     };
-                    if entry.title_is_copied && author.is_some_and(|a| a.is_bot) {
+                    if entry.title_is_copied && is_withheld_bot(author.as_ref(), limits) {
                         return Ok(None);
                     }
                     link = self.channel(message.channel)?.and_then(|channel| {
@@ -596,6 +603,12 @@ impl<'a, R: Retrieval + ?Sized> Lookup<'a, R> {
         ));
         Ok(Some(Source { id, link, text }))
     }
+}
+
+/// Whether `author` is a bot or webhook account that `/ask` must not read: every bot
+/// except those whose external id is in [`BundleLimits::include_bot_authors`].
+fn is_withheld_bot(author: Option<&MemberInfo>, limits: &BundleLimits) -> bool {
+    author.is_some_and(|a| a.is_bot && !limits.include_bot_authors.contains(&a.external_id))
 }
 
 /// Cuts `text` to `max` characters, adding `…` when something was removed.

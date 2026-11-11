@@ -38,7 +38,7 @@ pub const NOT_FOUND_TEXT: &str =
     "Not found in the record. I couldn't find this in the team's messages.";
 
 /// Settings for the pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskConfig {
     /// Bounds on the retrieval bundle.
     pub bundle: BundleLimits,

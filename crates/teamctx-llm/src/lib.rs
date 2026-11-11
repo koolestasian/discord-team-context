@@ -10,7 +10,8 @@
 //!
 //! 1. the question is cleaned and the member's budget is checked ([`budget`]);
 //! 2. a bounded bundle is retrieved: record entries first, then messages with thread
-//!    neighbours; bot messages and excluded channels never enter ([`bundle`]);
+//!    neighbours; bot messages (unless the author is listed in
+//!    `include_bot_authors`) and excluded channels never enter ([`bundle`]);
 //! 3. all chat-derived text goes through `teamctx_core::framing::frame` ([`prompt`]);
 //! 4. the budget for the prompt plus the output allowance is reserved atomically, then
 //!    one provider call is made, no tools ([`LlmProvider`]; the request type has no tool

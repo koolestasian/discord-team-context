@@ -114,7 +114,7 @@ pub struct Member {
     /// global display name, else the username; decided by the Discord event mapping (M3).
     pub display_name: String,
     /// Whether the account is a bot. Bot messages are stored but excluded from `/ask`
-    /// context by default (plan section 6.1).
+    /// context unless listed in `llm.include_bot_authors` (plan section 6.1, ADR 0015).
     pub is_bot: bool,
 }
 
